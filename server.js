@@ -3,6 +3,8 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const { isIP } = require('net');
+const { setTimeout: delay } = require('timers/promises');
 
 const appRoot = __dirname;
 const publicRoot = appRoot;
@@ -12,6 +14,19 @@ const port = Number(process.env.PORT || 8080);
 const host = process.env.HOST || '0.0.0.0';
 const sessionTtlMs = 1000 * 60 * 60 * 12;
 const sessions = new Map();
+const loginWindowMs = 15 * 60 * 1000;
+const loginAttemptsByIp = new Map();
+const loginAttemptsByAccount = new Map();
+let loginWrite = Promise.resolve();
+
+setInterval(() => {
+  const now = Date.now();
+  for (const attempts of [loginAttemptsByIp, loginAttemptsByAccount]) {
+    for (const [key, entry] of attempts) {
+      if (entry.expiresAt <= now) attempts.delete(key);
+    }
+  }
+}, loginWindowMs).unref();
 
 const sheetCsvUrl = 'https://docs.google.com/spreadsheets/d/185NZwvJFPTsgi0H99mpl8KsDg_cMxxRbIwGu0N2Agko/export?format=csv';
 const sheetWriteUrl = cleanEnv(process.env.GOOGLE_SHEET_WRITE_URL);
@@ -74,20 +89,39 @@ async function handleRequest(req, res) {
 async function handleApi(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/login') {
     const body = await readJson(req);
-    const db = await readDb();
-    const user = db.users.find(item => item.username === body.username && item.active !== false);
-    if (!user || !verifyPassword(body.password || '', user.password)) {
-      await writeAudit(db, null, 'LOGIN_FAILED', { username: body.username || '' }, false);
+    const username = typeof body?.username === 'string' ? body.username : '';
+    const password = typeof body?.password === 'string' ? body.password : '';
+    const ip = requestIp(req);
+    const now = Date.now();
+    const ipLimit = countLoginAttempt(loginAttemptsByIp, ip, 50, now);
+    const accountLimit = ipLimit ? 0 : countLoginAttempt(loginAttemptsByAccount, username, 10, now);
+    const retryAfter = ipLimit || accountLimit;
+    if (retryAfter) {
+      res.setHeader('Retry-After', retryAfter);
+      sendJson(res, 429, { error: 'TOO_MANY_ATTEMPTS', message: '登入嘗試次數過多，請稍後再試。' });
+      return;
+    }
+
+    const attempt = loginWrite.then(async () => {
+      const db = await readDb();
+      const user = db.users.find(item => item.username === username && item.active !== false);
+      const authenticated = Boolean(user && verifyPassword(password, user.password));
+      await writeAudit(db, authenticated ? user : null, authenticated ? 'LOGIN' : 'LOGIN_FAILED',
+        authenticated ? {} : { username }, authenticated, req);
       await writeDb(db);
+      return authenticated ? user : null;
+    });
+    loginWrite = attempt.catch(() => {});
+    const user = await attempt;
+    if (!user) {
+      await delay(300);
       sendJson(res, 401, { error: 'INVALID_LOGIN', message: '登入失敗，帳號或密碼錯誤。' });
       return;
     }
 
     const sessionId = crypto.randomUUID();
     sessions.set(sessionId, { userId: user.id, expiresAt: Date.now() + sessionTtlMs });
-    await writeAudit(db, user, 'LOGIN', {}, true);
-    await writeDb(db);
-    setSessionCookie(res, sessionId);
+    setSessionCookie(req, res, sessionId, Math.floor(sessionTtlMs / 1000));
     sendJson(res, 200, { user: publicUser(user) });
     return;
   }
@@ -101,7 +135,7 @@ async function handleApi(req, res, url) {
     const db = await readDb();
     await writeAudit(db, auth.user, 'LOGOUT', {}, true);
     await writeDb(db);
-    clearSessionCookie(res);
+    setSessionCookie(req, res, '', 0);
     sendJson(res, 200, { ok: true });
     return;
   }
@@ -369,7 +403,7 @@ async function handleApi(req, res, url) {
   if (req.method === 'GET' && url.pathname === '/api/audit-logs') {
     const db = await readDb();
     const limit = Math.min(Number(url.searchParams.get('limit') || 100), 500);
-    sendJson(res, 200, { auditLogs: (db.auditLogs || []).slice(-limit).reverse() });
+    sendJson(res, 200, { auditLogs: (db.auditLogs || []).slice(-limit).reverse().map(log => ({ ip: null, userAgent: null, ...log })) });
     return;
   }
 
@@ -544,15 +578,23 @@ async function ensureDb() {
     }
 
     const db = structuredClone(defaultDb);
-    db.users.push({
-      id: crypto.randomUUID(),
-      username: 'admin',
-      displayName: '�t�κ޲z��',
-      role: 'admin',
-      active: true,
-      password: hashPassword('admin123'),
-      createdAt: new Date().toISOString()
-    });
+    const initialPassword = process.env.INITIAL_ADMIN_PASSWORD;
+    if (initialPassword === undefined) {
+      console.warn('No administrator was created. To provision admin, set INITIAL_ADMIN_PASSWORD before initializing a new database.');
+    } else {
+      if (!/^[a-f0-9]{64}$/i.test(initialPassword)) {
+        throw new Error('INITIAL_ADMIN_PASSWORD must be a generated 64-character hexadecimal value.');
+      }
+      db.users.push({
+        id: crypto.randomUUID(),
+        username: 'admin',
+        displayName: '系統管理員',
+        role: 'admin',
+        active: true,
+        password: hashPassword(initialPassword),
+        createdAt: new Date().toISOString()
+      });
+    }
     await writeDb(db);
     await saveRemoteDbBackup(db).catch(error => {
       console.warn(`Initial remote DB backup failed: ${error.message}`);
@@ -687,12 +729,32 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
-function setSessionCookie(res, sessionId) {
-  res.setHeader('Set-Cookie', `factory_crm_session=${sessionId}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(sessionTtlMs / 1000)}`);
+function setSessionCookie(req, res, sessionId, maxAge) {
+  const loopback = ['127.0.0.1', '::1'];
+  const forwardedProto = req.headers['x-forwarded-proto'];
+  const localHttp = process.env.NODE_ENV === 'development' &&
+    loopback.includes(host) && loopback.includes(req.socket.remoteAddress) &&
+    !req.socket.encrypted && (!forwardedProto || forwardedProto === 'http');
+  const secure = localHttp ? '' : '; Secure';
+  res.setHeader('Set-Cookie', `factory_crm_session=${sessionId}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${secure}`);
 }
 
-function clearSessionCookie(res) {
-  res.setHeader('Set-Cookie', 'factory_crm_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0');
+function requestIp(req) {
+  const forwarded = req.headers['x-forwarded-for']?.split(',')[0].trim();
+  if (forwarded && isIP(forwarded)) return forwarded;
+  const socketIp = req.socket.remoteAddress;
+  return socketIp && isIP(socketIp) ? socketIp : null;
+}
+
+function countLoginAttempt(attempts, key, limit, now) {
+  let entry = attempts.get(key);
+  if (!entry || entry.expiresAt <= now) {
+    entry = { count: 0, expiresAt: now + loginWindowMs };
+    attempts.set(key, entry);
+  }
+  if (entry.count >= limit) return Math.ceil((entry.expiresAt - now) / 1000);
+  entry.count++;
+  return 0;
 }
 
 function getSessionId(req) {
@@ -726,7 +788,7 @@ function publicUser(user) {
   };
 }
 
-async function writeAudit(db, user, action, details, success) {
+async function writeAudit(db, user, action, details, success, req) {
   db.auditLogs = db.auditLogs || [];
   db.auditLogs.push({
     id: crypto.randomUUID(),
@@ -735,6 +797,8 @@ async function writeAudit(db, user, action, details, success) {
     username: user?.username || null,
     action,
     success,
+    ip: req ? requestIp(req) : null,
+    userAgent: req?.headers['user-agent']?.slice(0, 256) || null,
     details: details || {}
   });
   if (db.auditLogs.length > 5000) db.auditLogs = db.auditLogs.slice(-5000);

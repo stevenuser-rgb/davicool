@@ -48,15 +48,14 @@ Environment Variables:
 ```text
 DATA_DIR=/opt/render/project/src/data
 GOOGLE_SHEET_WRITE_URL=Apps Script Web App URL
-GOOGLE_SHEET_WRITE_SECRET=factory-crm-2026-secret
+GOOGLE_SHEET_WRITE_SECRET=<your-secret>
 ```
 
 若尚未部署 Apps Script，可先只設定 `DATA_DIR`。
 
-## 預設登入
+## 首次建立管理員
 
-```text
-admin / admin123
-```
-
-上線後請新增自己的管理員帳號，再停用預設 admin。
+全新資料庫若需建立管理員，請在首次啟動前將 `INITIAL_ADMIN_PASSWORD` 設為由
+`openssl rand -hex 32` 產生的 64 字元十六進位值。首次啟動會建立 `admin`
+帳號，並只儲存密碼雜湊。確認能登入後，請移除該環境變數。已有資料庫或從遠端
+還原備份時，系統會保留原有帳號。

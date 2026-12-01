@@ -13,7 +13,7 @@
   <script src="/customer-import-ui.js" defer></script>
 </head>
 <body>
-  <section class="auth-screen" id="authScreen"><form class="auth-card" id="loginForm"><div class="brand"><div class="brand-mark"><i data-lucide="factory"></i></div><div><h2>善水工商地產-工廠客戶拜訪管理系統</h2><p>請登入後使用系統。</p></div></div><div class="field"><label for="loginUsername">帳號</label><input id="loginUsername" autocomplete="username" value="admin" required></div><div class="field"><label for="loginPassword">密碼</label><input id="loginPassword" type="password" autocomplete="current-password" value="admin123" required></div><div class="error" id="loginError"></div><button class="primary-button" type="submit"><i data-lucide="log-in"></i>登入</button><p class="subtext">預設管理員：admin / admin123。正式使用前請新增管理員並停用預設帳號。</p></form></section>
+  <section class="auth-screen" id="authScreen"><form class="auth-card" id="loginForm"><div class="brand"><div class="brand-mark"><i data-lucide="factory"></i></div><div><h2>善水工商地產-工廠客戶拜訪管理系統</h2><p>請登入後使用系統。</p></div></div><div class="field"><label for="loginUsername">帳號</label><input id="loginUsername" autocomplete="username" value="admin" required></div><div class="field"><label for="loginPassword">密碼</label><input id="loginPassword" type="password" autocomplete="current-password" required></div><div class="error" id="loginError"></div><button class="primary-button" type="submit"><i data-lucide="log-in"></i>登入</button></form></section>
   <div class="app-shell hidden" id="appShell">
     <header class="topbar">
       <div class="brand">
@@ -80,7 +80,7 @@
   </div>
   <section class="modal-backdrop" id="usersModal"><div class="modal"><div class="panel-head"><h2>使用者管理</h2><button class="mini-button" data-close="usersModal"><i data-lucide="x"></i></button></div><div class="modal-body"><div class="storage-status" id="usersStorageStatus">正在檢查儲存狀態...</div><form class="form-grid" id="userForm"><div class="field"><label>帳號</label><input id="newUsername" required></div><div class="field"><label>名稱</label><input id="newDisplayName"></div><div class="field"><label>角色</label><select id="newRole"><option value="user">一般使用者</option><option value="admin">管理員</option></select></div><div class="field"><label>密碼</label><input id="newPassword" type="password" required></div><button class="primary-button" type="submit"><i data-lucide="user-plus"></i>新增</button></form><div class="table-wrap"><table class="compact-table"><thead><tr><th>帳號</th><th>名稱</th><th>角色</th><th>狀態</th><th>新密碼</th><th>操作</th></tr></thead><tbody id="usersBody"></tbody></table></div></div></div></section>
   <section class="modal-backdrop" id="salespeopleModal"><div class="modal"><div class="panel-head"><h2>業務人員名單</h2><button class="mini-button" data-close="salespeopleModal"><i data-lucide="x"></i></button></div><div class="modal-body"><form class="form-grid" id="salespersonForm"><div class="field"><label>業務姓名</label><input id="newSalespersonName" required></div><div class="field"><label>狀態</label><select id="newSalespersonActive"><option value="true">啟用</option><option value="false">停用</option></select></div><button class="primary-button" type="submit"><i data-lucide="plus"></i>新增業務</button></form><div class="table-wrap"><table class="compact-table"><thead><tr><th>業務姓名</th><th>狀態</th><th>建立時間</th><th>操作</th></tr></thead><tbody id="salespeopleBody"></tbody></table></div></div></div></section>
-  <section class="modal-backdrop" id="logsModal"><div class="modal"><div class="panel-head"><h2>操作記錄</h2><button class="mini-button" data-close="logsModal"><i data-lucide="x"></i></button></div><div class="modal-body"><div class="table-wrap"><table class="compact-table"><thead><tr><th>時間</th><th>使用者</th><th>動作</th><th>結果</th><th>內容</th></tr></thead><tbody id="logsBody"></tbody></table></div></div></div></section><div class="toast" id="toast" role="status"></div>
+  <section class="modal-backdrop" id="logsModal"><div class="modal"><div class="panel-head"><h2>操作記錄</h2><button class="mini-button" data-close="logsModal"><i data-lucide="x"></i></button></div><div class="modal-body"><div class="table-wrap"><table class="compact-table"><thead><tr><th>時間</th><th>使用者</th><th>IP</th><th>動作</th><th>結果</th><th>內容</th></tr></thead><tbody id="logsBody"></tbody></table></div></div></div></section><div class="toast" id="toast" role="status"></div>
   <dialog id="customerImportDialog" class="modal import-dialog" aria-labelledby="customerImportTitle">
     <div class="panel-head">
       <h2 id="customerImportTitle">匯入特登名單</h2>
@@ -469,7 +469,7 @@
         api("/api/audit-logs?limit=150"),
         api("/api/customer-sheet-history").catch(() => null)
       ]);
-      el.logsBody.innerHTML = data.auditLogs.map(log => `<tr><td>${formatDate(log.at)}</td><td>${escapeHtml(log.username||"-")}</td><td>${escapeHtml(actionLabel(log.action))}</td><td>${log.success?"成功":"失敗"}</td><td>${escapeHtml(JSON.stringify(log.details||{}))}</td></tr>`).join("");
+      el.logsBody.innerHTML = data.auditLogs.map(log => `<tr><td>${formatDate(log.at)}</td><td>${escapeHtml(log.username||"-")}</td><td>${escapeHtml(log.ip||"-")}</td><td>${escapeHtml(actionLabel(log.action))}</td><td>${log.success?"成功":"失敗"}</td><td>${escapeHtml(JSON.stringify(log.details||{}))}</td></tr>`).join("");
       renderSheetHistory(history);
       el.logsModal.classList.add("show");
       refreshIcons();
